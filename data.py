@@ -1,4 +1,7 @@
+import os
+import random
 import numpy as np
+
 
 class Scene:
     def __init__(self, width, height):
@@ -64,3 +67,49 @@ class StaggeredPillars(Shape):
             
             for y in range(y_offset, self.height - ph, spacing):
                 self.obstacle[x:x+pw, y:y+ph] = pillar
+
+def generate_mask_dataset(num_samples=100, scene_width=256, scene_height=128,save_dir="./masks"):
+    os.makedirs(save_dir,exist_ok=True)
+
+    for i in range(num_samples):
+        scene = Scene(scene_width,scene_height)
+
+        config_type = random.choice(["single_block", "scattered_circles","staggered pillars"])
+
+        if config_type == "single_block":
+            w = random.randint(20,60)
+            h = random.randint(20,60)
+            rect = Rectangle((w,h))
+
+            x = random.randint(10,scene_width//2)
+            y = random.randint(10,scene_height-h-10)
+
+            rect.draw(scene,(x,y))
+
+        elif config_type == "scattered_circles":
+            for _ in range(random.randint(2,4)):
+                r = random.randint(8,20)
+                circle = Circle(r)
+
+                x = random.randint(10,scene_width - (r*2)-10)
+                y = random.randint(10,scene_height - (r*2)-10)
+                circle.draw(scene,(x,y))
+
+        elif config_type == "staggered pillars":
+            pillar_r = random.randint(4,8)
+            spacing = random.randint(pillar_r*3,pillar_r*5)
+
+            array_w = random.randint(60,100)
+            array_h = random.randint(60,scene_height-30)
+            pillars = StaggeredPillars((array_w,array_h),pillar_r,spacing)
+
+            x = random.randint(20,scene_width//3)
+            y = (scene_height-array_h)//2
+            pillars.draw(scene,(x,y))
+
+        filepath = os.path.join(save_dir,f"mask_{i:03d}.npy")
+        np.save(filepath,scene.grid)
+
+    print(f"Successfully generated {num_samples} binary masks at {save_dir}")
+
+generate_mask_dataset(num_samples=100)
