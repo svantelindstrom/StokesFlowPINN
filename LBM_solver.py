@@ -97,7 +97,7 @@ def generate_velocity_profiles(directory = "./masks"):
         filepath = os.path.join(directory, filename)
         LBM_stokes_solver(filepath)
 
-generate_velocity_profiles()
+
 
         
         
