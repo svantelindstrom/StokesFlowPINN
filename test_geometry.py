@@ -1,6 +1,6 @@
 import pytest
 import numpy as np
-from maskvalidity import validate_mask
+from data import validate_mask
 
 def test_valid_mask():
     mask = np.ones((5,5),dtype=int)
