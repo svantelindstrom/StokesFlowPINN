@@ -66,8 +66,7 @@ def LBM_stokes_solver(mask_filepath,max_iters=4000,output_dir="./velocity_fields
             f_post[i,obstacle] = f[opposite[i],obstacle]
 
         for i in range(9):
-            f[i] = np.roll(f_post[i],shift=e[i,0],axis=0)
-            f[i] = np.roll(f[i],shift=e[i,1],axis=1)
+            f[i] = np.roll(f_post[i], shift=(e[i, 0], e[i, 1]), axis=(0, 1))
 
         f[:,-1,:] = f[:,-2,:]
 
