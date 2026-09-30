@@ -50,9 +50,44 @@ class Net(nn.Module):
         self.out_conv = nn.Conv2d(16, 3, kernel_size=1) # Output: 256x128x3
         #3 Output channels are u_x, u_y and pressure
 
-    
+    def forward(self,input):
+        encoder11 = F.silu(self.e11(input))
+        encoder12 = F.silu(self.e12(encoder11))
+        downsample1 = self.pool1(encoder12)
 
+        encoder21 = F.silu(self.e21(downsample1))
+        encoder22 = F.silu(self.e22(encoder21))
+        downsample2 = self.pool2(encoder22)
 
+        encoder31 = F.silu(self.e31(downsample2))
+        encoder32 = F.silu(self.e32(encoder31))
+        downsample3 = self.pool3(encoder32)
 
-    
+        bottleneck1 = F.silu(self.e41(downsample3))
+        bottleneck2 = F.silu(self.e42(bottleneck1))
+
+        upsample1 = self.upconv1(bottleneck2)
+
+        #Concatenate channels of upconvolution stage with earlier encoder stage 
+        skip1 = torch.cat([upsample1,encoder32],dim=1)
+
+        decoder11 = F.silu(self.d11(skip1))
+        decoder12 = F.silu(self.d12(decoder11))
+
+        upsample2 = self.upconv2(decoder12)
+
+        skip2 = torch.cat([upsample2,encoder22],dim=1)
+
+        decoder21 = F.silu(self.d21(skip2))
+        decoder22 = F.silu(self.d22(decoder21))
+
+        upsample3 = self.upconv3(decoder22)
+
+        skip3 = torch.cat([upsample3,encoder12],dim=1)
+
+        decoder31 = F.silu(self.d31(skip3))
+        decoder32 = F.silu(self.d32(decoder31))
+
+        output = self.out_conv(decoder32)
+        return output
 
