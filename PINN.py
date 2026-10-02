@@ -6,8 +6,7 @@ import torch.nn.functional as F
 class Net(nn.Module):
     def __init__(self):
         super().__init__()
-
-
+            
         #Encoder:
 
         #First Level Input: 256x128x1
@@ -90,4 +89,57 @@ class Net(nn.Module):
 
         output = self.out_conv(decoder32)
         return output
+
+    def stokes_loss(self,prediction,mask,target_mean,target_std,mu = 1.0,epsilon = 1e-8):
+        physical_prediction = prediction*target_std + target_mean
+
+        ux = physical_prediction[:,0:1,:,:]
+        uy = physical_prediction[:,1:2,:,:]
+        p = physical_prediction[:,2:3,:,:]
+
+        device = prediction.device
+
+        diff_x_kernel = torch.tensor([[0.0,0.0,0.0],[-0.5,0.0,0.5],[0.0,0.0,0.0]],device=device).view(1,1,3,3)
+        diff_y_kernel = torch.tensor([[0.0,-0.5,0.0],[0.0,0.0,0.0],[0.0,0.5,0.0]],device=device).view(1,1,3,3)
+
+        laplacian_kernel = torch.tensor([[0.0,1.0,0.0],[1.0,-4.0,1.0],[0.0,1.0,0.0]],device=device).view(1,1,3,3)
+
+
+        #First derivatives 
+        dux_dx = F.conv2d(ux,diff_x_kernel,padding=1)
+        duy_dy = F.conv2d(uy,diff_y_kernel,padding=1)
+
+        dp_dx = F.conv2d(p,diff_x_kernel,padding=1)
+        dp_dy = F.conv2d(p,diff_y_kernel,padding=1)
+
+        #Second derivatives
+        laplace_ux = F.conv2d(ux,laplacian_kernel,padding=1)
+        laplace_uy = F.conv2d(uy,laplacian_kernel,padding=1)
+
+        #We expect both mass and momentum to be adhered to so:
+
+        #Mass conservation:
+        mass_residual = dux_dx + duy_dy
+
+        #Momentum conservation:
+        momentum_residual_x = mu*laplace_ux - dp_dx
+        momentum_residual_y = mu*laplace_uy - dp_dy
+
+        fluid_pixels = mask.sum()
+
+        loss_mass = torch.abs(mass_residual*mask).sum()/(fluid_pixels+epsilon)
+        loss_momentum_x = torch.abs(momentum_residual_x*mask).sum()/(fluid_pixels+epsilon)
+        loss_momentum_y = torch.abs(momentum_residual_y*mask).sum()/(fluid_pixels+epsilon)
+
+        stokes_loss = loss_mass + loss_momentum_x + loss_momentum_y
+        
+        return stokes_loss 
+        
+
+
+
+
+        
+
+        
 
