@@ -79,14 +79,18 @@ def LBM_stokes_solver(mask_filepath,max_iters=4000,output_dir="./velocity_fields
             cu_in = 3.0 * (e[i, 0] * u[0, 0, :] + e[i, 1] * u[1, 0, :])
             f[i, 0, :] = rho[0, :] * w[i] * (1.0 + cu_in + 0.5 * cu_in**2 - 1.5 * u_sq_in)
 
+    pressure = (1/3)*rho
+
     velocity_tensor = u.astype(np.float32)
+    pressure_tensor = pressure.astype(np.float32)
     mask_tensor = mask.astype(np.bool_)
+    
 
     filename = os.path.basename(mask_filepath).replace(".npy",".npz")
     save_path = os.path.join(output_dir, filename)
 
-    np.savez_compressed(save_path, mask = mask_tensor,velocity = velocity_tensor)
-    print(f"Solved LBM to steady state and saved bundle: {save_path}")
+    np.savez_compressed(save_path, mask = mask_tensor,velocity = velocity_tensor,pressure = pressure_tensor)
+    print(f"\n Solved LBM to steady state and saved bundle: {save_path}")
 
 
 def generate_velocity_profiles(directory = "./masks"):
