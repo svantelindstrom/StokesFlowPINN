@@ -1,6 +1,5 @@
 import torch
 import torch.nn.functional as F
-from utils import unnormalise_predictions
 
 def stokes_loss(prediction,mask,mu = 1.0,epsilon = 1e-8):
     ux = prediction[:,0:1,:,:]
@@ -79,9 +78,8 @@ def PseudoHuber(prediction,true_ux,true_uy,true_p,delta=1e-2):
     
     return PseudoH(ux_err) + PseudoH(uy_err) + PseudoH(p_err)
 
-def total_loss(normalised_prediction,mask,true_ux,true_uy,true_p,pde_coeff,bc_coeff,target_mean,target_std,data_coeff=1.0):
-    
-    prediction = unnormalise_predictions(normalised_prediction,target_mean,target_std)
+def total_loss(prediction,mask,true_ux,true_uy,true_p,pde_coeff,bc_coeff,data_coeff=1.0):
+
     pde_loss_val = stokes_loss(prediction,mask)
     bc_loss_val = boundary_loss(prediction,mask)
     data_loss_val = PseudoHuber(prediction,true_ux,true_uy,true_p)
