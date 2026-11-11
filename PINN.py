@@ -4,8 +4,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 class Net(nn.Module):
-    def __init__(self):
+    def __init__(self,target_mean,target_std):
         super().__init__()
+
+        mean_tensor = torch.tensor(target_mean,dtype = torch.float32).view(1,3,1,1)
+        std_tensor = torch.tensor(target_std,dtype = torch.float32).view(1,3,1,1)
+
+        self.register_buffer('target_mean',mean_tensor)
+        self.register_buffer('target_std',std_tensor)
             
         #Encoder:
 
@@ -89,7 +95,10 @@ class Net(nn.Module):
 
         output = self.out_conv(decoder32)
         return output
-        
+    
+    def unnormalised_prediction(self,input):
+        normalised_prediction = self.forward(input)
+        return normalised_prediction*self.target_std + self.target_mean
         
 
 
