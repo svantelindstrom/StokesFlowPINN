@@ -38,7 +38,9 @@ Adam_optimizer = optim.Adam(model.parameters(), lr = 1e-3)
 
 #Training loop
 
-epochs = 1000
+epochs = 2
+best_val_loss = float('inf')
+checkpoint_save_path = 'drive/MyDrive/PINN_Project/best_unet_model.pth'
 pde_weight = 0.1
 bc_weight = 0.1
 
@@ -83,7 +85,24 @@ for epoch in range(epochs):
 
     model.train()
 
-    if (epoch+1)%10 == 0:
+    if (epoch+1)%1 == 0:
         print(f"Epoch {epoch+1}/{epochs} | Train Loss: {avg_train_loss:.5f} | Validation Loss: {avg_val_loss:.5f}")
-    
+    if avg_val_loss < best_val_loss:
+        checkpoint = {
+            'epoch':epoch,
+            'model_state':model.state_dict(),
+            'optimizer_state':Adam_optimizer.state_dict(),
+            'best_val_loss': best_val_loss,
+        }
+        torch.save(checkpoint, checkpoint_save_path)
+    if (epoch+1)%2 == 0:
+        periodic_checkpoint = {
+            'epoch':epoch,
+            'model_state':model.state_dict(),
+            'optimizer_state':Adam_optimizer.state_dict(),
+            'avg_val_loss': avg_val_loss,
+        }
+        periodic_savepath = f'drive/MyDrive/PINN_Project/checkpoint_epoch_{epoch}.pth'
+        torch.save(periodic_checkpoint,periodic_savepath)
+
 
