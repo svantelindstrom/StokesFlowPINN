@@ -2,7 +2,7 @@ import torch
 from torch.utils.data import random_split, DataLoader
 import torch.optim as optim 
 from PINN import Net
-from loss import total_loss
+from loss import stokes_loss,boundary_loss,PseudoHuber,AdaptiveLoss
 from dataset import FluidDataset
 from utils import get_dataset_stats
 import glob
@@ -36,13 +36,21 @@ model = Net(target_mean=target_mean,target_std=target_std).to(device)
 #Initialising adam optimiser
 Adam_optimizer = optim.Adam(model.parameters(), lr = 1e-3)
 
+#Initialising a scheduler for the adam optimiser
+scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+    Adam_optimizer, 
+    mode='min', 
+    factor=0.5, 
+    patience=5, 
+    min_lr=1e-6
+)
+
 #Training loop
 
-epochs = 2
+epochs = 200
 best_val_loss = float('inf')
 checkpoint_save_path = 'drive/MyDrive/PINN_Project/best_unet_model.pth'
-pde_weight = 0.1
-bc_weight = 0.1
+loss_balancer = AdaptiveLoss(alpha=0.1)
 
 for epoch in range(epochs):
     train_epoch_loss = 0.0
@@ -57,10 +65,14 @@ for epoch in range(epochs):
 
         prediction = model.unnormalised_prediction(mask)
 
-        loss = total_loss(prediction,mask,true_ux,true_uy,true_p,pde_weight,bc_weight)
+        pde_loss = stokes_loss(prediction, mask)
+        bc_loss = boundary_loss(prediction, mask)
+        data_loss = PseudoHuber(prediction, true_ux, true_uy, true_p)
+
+        last_layer = model.out_conv.weight
+        loss = loss_balancer(pde_loss, bc_loss, data_loss, last_layer=last_layer)
 
         train_epoch_loss += loss.item()
-
         loss.backward()
         Adam_optimizer.step()
 
@@ -79,27 +91,36 @@ for epoch in range(epochs):
 
             val_prediction = model.unnormalised_prediction(val_mask)
 
-            val_loss = total_loss(val_prediction, val_mask, val_ux, val_uy, val_p,pde_weight,bc_weight)
+            val_pde_loss = stokes_loss(val_prediction, val_mask)
+            val_bc_loss = boundary_loss(val_prediction, val_mask)
+            val_data_loss = PseudoHuber(val_prediction,val_ux,val_uy,val_p)
+
+            val_loss = loss_balancer(val_pde_loss,val_bc_loss,val_data_loss)
             val_epoch_loss += val_loss.item()
     avg_val_loss = val_epoch_loss/len(validation_loader)
 
     model.train()
 
-    if (epoch+1)%1 == 0:
+    scheduler.step(avg_val_loss)
+
+    if (epoch+1)%10 == 0:
         print(f"Epoch {epoch+1}/{epochs} | Train Loss: {avg_train_loss:.5f} | Validation Loss: {avg_val_loss:.5f}")
     if avg_val_loss < best_val_loss:
+        best_val_loss = avg_val_loss
         checkpoint = {
             'epoch':epoch,
             'model_state':model.state_dict(),
             'optimizer_state':Adam_optimizer.state_dict(),
+            'scheduler_state':scheduler.state_dict(),
             'best_val_loss': best_val_loss,
         }
         torch.save(checkpoint, checkpoint_save_path)
-    if (epoch+1)%2 == 0:
+    if (epoch+1)%100 == 0:
         periodic_checkpoint = {
             'epoch':epoch,
             'model_state':model.state_dict(),
             'optimizer_state':Adam_optimizer.state_dict(),
+            'scheduler_state':scheduler.state_dict(),
             'avg_val_loss': avg_val_loss,
         }
         periodic_savepath = f'drive/MyDrive/PINN_Project/checkpoint_epoch_{epoch}.pth'
