@@ -63,7 +63,7 @@ def boundary_loss(prediction,mask,epsilon=1e-8):
 
     return top_loss_x + top_loss_y + bottom_loss_x + bottom_loss_y + obstacle_loss_x + obstacle_loss_y
 
-def PseudoHuber(prediction,true_ux,true_uy,true_p,delta=1e-2):
+def PseudoHuber(prediction,true_ux,true_uy,true_p,delta=1e-4):
     ux = prediction[:,0:1,:,:]
     uy = prediction[:,1:2,:,:]
     p = prediction[:,2:3,:,:]
@@ -73,15 +73,45 @@ def PseudoHuber(prediction,true_ux,true_uy,true_p,delta=1e-2):
     uy_err = true_uy - uy
     p_err = true_p - p
 
+    with torch.no_grad():
+        current_mae = (torch.abs(ux_err).mean() + torch.abs(uy_err).mean() + torch.abs(p_err).mean()).item()
+        delta = max(min(1e-4, current_mae * 0.1),1e-8)
+
     def PseudoH(a): 
         return (delta**2*(torch.sqrt(1+(a / delta)**2)-1)).mean()
     
     return PseudoH(ux_err) + PseudoH(uy_err) + PseudoH(p_err)
 
-def total_loss(prediction,mask,true_ux,true_uy,true_p,pde_coeff,bc_coeff,data_coeff=1.0):
+class AdaptiveLoss:
+    def __init__(self, alpha=0.1):
+        self.alpha = alpha
+        self.pde_weight = 1.0
+        self.bc_weight = 1.0
+        self.data_weight = 1.0
 
-    pde_loss_val = stokes_loss(prediction,mask)
-    bc_loss_val = boundary_loss(prediction,mask)
-    data_loss_val = PseudoHuber(prediction,true_ux,true_uy,true_p)
+    def __call__(self, pde_loss, bc_loss, data_loss, last_layer=None):
 
-    return data_coeff*data_loss_val + pde_coeff*pde_loss_val + bc_coeff*bc_loss_val
+        # For Validation
+        if last_layer is None or not torch.is_grad_enabled():
+            return (self.pde_weight * pde_loss) + (self.bc_weight * bc_loss) + (self.data_weight * data_loss)
+
+        # For Training
+        # Computing gradients
+        pde_grad = torch.autograd.grad(pde_loss, last_layer, retain_graph=True)[0]
+        bc_grad = torch.autograd.grad(bc_loss, last_layer, retain_graph=True)[0]
+        data_grad = torch.autograd.grad(data_loss, last_layer, retain_graph=True)[0]
+
+        # Find target weights and update weights using exponential moving average
+        with torch.no_grad():
+            max_pde_grad = torch.max(torch.abs(pde_grad))
+            mean_bc_grad = torch.mean(torch.abs(bc_grad))
+            mean_data_grad = torch.mean(torch.abs(data_grad))
+            
+            target_bc_weight = max_pde_grad / (mean_bc_grad + 1e-8)
+            target_data_weight = max_pde_grad / (mean_data_grad + 1e-8)
+
+            self.bc_weight = (1 - self.alpha) * self.bc_weight + self.alpha * target_bc_weight.item()
+            self.data_weight = (1 - self.alpha) * self.data_weight + self.alpha * target_data_weight.item()
+
+        # 3. Return total loss
+        return (self.pde_weight * pde_loss) + (self.bc_weight * bc_loss) + (self.data_weight * data_loss)
