@@ -15,8 +15,8 @@ class Net(nn.Module):
             
         # Encoder:
 
-        # First Level Input: 256x128x1
-        self.e11 = nn.Conv2d(1, 16, kernel_size=3, padding=1, padding_mode='replicate') # Output: 256x128x16
+        # First Level Input: 256x128x4
+        self.e11 = nn.Conv2d(4, 16, kernel_size=3, padding=1, padding_mode='replicate') # Output: 256x128x16
         self.e12 = nn.Conv2d(16, 16, kernel_size=3, padding=1, padding_mode='replicate') # Output: 256x128x16
         self.pool1 = nn.MaxPool2d(kernel_size=2, stride=2) # Output: 128x64x16
 
