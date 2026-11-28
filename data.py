@@ -6,18 +6,26 @@ from LBM_solver import generate_velocity_profiles
 
 
 class Scene:
-    def __init__(self, width, height):
+    """2D binary fluid domain where 1 represents fluid and 0 represents solid obstacles."""
+    def __init__(self, width:int, height:int)->None:
         self.width = width
         self.height = height
         # 1 is fluid and 0 is solid mass
         self.grid = np.ones((self.width, self.height), dtype=int)
 
 class Shape:
-    def __init__(self, size):
+    """Base class for 2D obstacle geometries stamped onto a Scene."""
+    def __init__(self, size: int | tuple[int,int]) -> None:
         self.size = size
         self.obstacle = None
 
-    def draw(self, scene, coords):
+    def draw(self, scene:Scene, coords:tuple[int,int]) -> None:
+        """Stamp the local obstacle mask (1s) onto the scene grid as solid walls (0s).
+
+        Args:
+            scene: Target Scene instance to modify in place.
+            coords: Top-left (x, y) placement coordinates in the scene grid.
+        """
         x, y = coords
         w, h = self.obstacle.shape
         
@@ -32,7 +40,8 @@ class Shape:
         scene.grid[x:end_x, y:end_y][self.obstacle[:obs_w, :obs_h] == 1] = 0
 
 class Rectangle(Shape):
-    def __init__(self, size):
+    """Solid rectangular obstacle."""
+    def __init__(self, size: tuple[int,int]) -> None:
         super().__init__(size)
         self.width = self.size[0]
         self.height = self.size[1]
@@ -40,7 +49,8 @@ class Rectangle(Shape):
         self.obstacle = np.ones((self.width, self.height), dtype=int) 
 
 class Circle(Shape):
-    def __init__(self, radius):
+    """Solid circular obstacle defined within a (2*radius, 2*radius) bounding box."""
+    def __init__(self, radius:int) -> None:
         super().__init__(radius)
         self.radius = radius
         
@@ -52,7 +62,15 @@ class Circle(Shape):
         self.obstacle = mask.astype(int)
 
 class StaggeredPillars(Shape):
-    def __init__(self, size, pillar_radius, spacing):
+    """Rectangular array of circular pillars with alternating column offsets."""
+    def __init__(self, size:tuple[int,int], pillar_radius:int, spacing:int) -> None:
+        """Initialize the staggered pillar array.
+
+        Args:
+            size: Overall (width, height) bounding box of the pillar array.
+            pillar_radius: Radius of each individual circular pillar in grid cells.
+            spacing: Center-to-center distance between adjacent pillars.
+        """
         super().__init__(size)
         self.width = self.size[0]
         self.height = self.size[1]
@@ -70,7 +88,18 @@ class StaggeredPillars(Shape):
             for y in range(y_offset, self.height - ph, spacing):
                 self.obstacle[x:x+pw, y:y+ph] = pillar
 
-def generate_mask_dataset(num_samples=100, scene_width=256, scene_height=128,save_dir="./masks"):
+def generate_mask_dataset(num_samples:int=100, scene_width:int=256, scene_height:int=128,save_dir:str="./masks") -> None:
+    """Generate and save random 2D obstacle masks (.npy) for LBM simulation.
+
+    Each mask randomly selects one of three layouts: a single rectangular block,
+    2-4 scattered circles, or a staggered pillar array.
+
+    Args:
+        num_samples: Number of binary mask files to generate.
+        scene_width: Domain width (x-dimension) in grid cells.
+        scene_height: Domain height (y-dimension) in grid cells.
+        save_dir: Output directory for saved `.npy` mask files.
+    """
     os.makedirs(save_dir,exist_ok=True)
 
     for i in range(num_samples):
@@ -114,10 +143,16 @@ def generate_mask_dataset(num_samples=100, scene_width=256, scene_height=128,sav
 
     print(f"Successfully generated {num_samples} binary masks at {save_dir}")
 
-generate_mask_dataset(num_samples=100)
 
-def validate_mask(mask_array):
+def validate_mask(mask_array: np.ndarray) -> bool:
+    """Verify that a mask contains both solid and fluid cells and has a connected fluid path.
 
+    Args:
+        mask_array: 2D binary array of shape (width, height), where 1 = fluid and 0 = solid.
+
+    Returns:
+        True if the mask is valid and percolates across the domain, False otherwise.
+    """
     if not np.any(mask_array == 0):
             return False
 
@@ -136,7 +171,12 @@ def validate_mask(mask_array):
 
     return path_exists
 
-def validate_dataset(directory = "./masks"):
+def validate_dataset(directory:str = "./masks")->None:
+    """Run `validate_mask` on all `.npy` files in a directory and report results.
+
+    Args:
+        directory: Path to the folder containing `.npy` mask files.
+    """
     valid_count = 0
     failed_files = []
 
@@ -154,7 +194,7 @@ def validate_dataset(directory = "./masks"):
     if failed_files:
          print(f"Invalid masks found: {failed_files}")
 
-validate_dataset()
-
-generate_velocity_profiles()
-
+if __name__ == "__main__":
+    generate_mask_dataset(num_samples=100)
+    validate_dataset()
+    generate_velocity_profiles()

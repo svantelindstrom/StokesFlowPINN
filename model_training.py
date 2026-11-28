@@ -16,12 +16,23 @@ from utils import get_dataset_stats
 # =====================================================================
 
 def prepare_dataloaders(
-    data_dir='./velocity_fields',
-    split_sizes=(80, 10, 10),
-    batch_size=4,
-    seed=123
-):
-    """Load dataset, perform deterministic split, and compute training stats."""
+    data_dir: str='./velocity_fields',
+    split_sizes: tuple[int,int,int ]=(80, 10, 10),
+    batch_size:int =4,
+    seed:int =123
+)-> tuple[DataLoader, DataLoader, DataLoader, list[float], list[float]]:
+    """Load the dataset, perform a deterministic split, and compute training stats.
+
+    Args:
+        data_dir: Directory containing `.npz` simulation bundles.
+        split_sizes: Number of samples for `(train, validation, test)`.
+        batch_size: Batch size for all DataLoaders.
+        seed: Random seed for reproducible dataset splitting.
+
+    Returns:
+        A 5-tuple `(train_loader, val_loader, test_loader, target_mean, target_std)`
+        where `target_mean` and `target_std` are 3-element lists for `(ux, uy, p)`.
+    """
     all_files = glob.glob(os.path.join(data_dir, '*.npz'))
     main_dataset = FluidDataset(all_files)
 
@@ -43,19 +54,37 @@ def prepare_dataloaders(
 # =====================================================================
 
 def train_model(
-    params,
-    epochs,
-    save_path,
-    train_loader,
-    val_loader,
-    target_mean,
-    target_std,
-    device,
-    trial=None,
-    base_weights_path=None,
-    warmup_epochs=400
-):
-    """Train the PINN U-Net and save the best checkpoint by validation MAE."""
+    params: dict[str,float],
+    epochs: int,
+    save_path: str,
+    train_loader: DataLoader,
+    val_loader: DataLoader,
+    target_mean: list[float],
+    target_std: list[float],
+    device: torch.device,
+    trial: optuna.Trial | None = None,
+    base_weights_path: str | None = None,
+    warmup_epochs: int = 400
+) -> float:
+    """Train the PINN U-Net and save the best checkpoint by validation MAE.
+
+    Args:
+        params: Hyperparameter dictionary containing `'lr'`, `'lambda_data'`,
+            `'lambda_bc'`, and `'lambda_pde'`.
+        epochs: Total number of training epochs.
+        save_path: File path where the best model checkpoint (`.pth`) is saved.
+        train_loader: DataLoader for training batches.
+        val_loader: DataLoader for validation batches.
+        target_mean: Training-set channel means `[ux, uy, p]` for unnormalization.
+        target_std: Training-set channel stds `[ux, uy, p]` for unnormalization.
+        device: Target compute device (`cpu` or `cuda`).
+        trial: Optional Optuna trial for reporting intermediate validation MAE and pruning.
+        base_weights_path: Optional path to a pre-trained `.pth` checkpoint for warm-starting.
+        warmup_epochs: Number of initial epochs without PDE loss when training from scratch.
+
+    Returns:
+        Best validation MAE achieved across all epochs.
+    """
     model = Net(target_mean=target_mean, target_std=target_std).to(device)
 
     if base_weights_path is not None:
@@ -169,16 +198,30 @@ def train_model(
 # =====================================================================
 
 def run_manual_training(
-    params,
-    epochs=600,
-    save_path='./saved_models/final_model.pth',
-    base_weights_path=None,
-    data_dir='./velocity_fields',
-    batch_size=4,
-    split_sizes=(80, 10, 10),
-    seed=123
-):
-    """Run a single manual training session with fixed hyperparameters."""
+    params: dict[str, float],
+    epochs: int = 600,
+    save_path: str = './saved_models/final_model.pth',
+    base_weights_path: str | None = None,
+    data_dir: str = './velocity_fields',
+    batch_size: int = 4,
+    split_sizes: tuple[int, int, int] = (80, 10, 10),
+    seed: int = 123
+) -> float:
+    """Run a single manual training session with fixed hyperparameters.
+
+    Args:
+        params: Hyperparameter dictionary (`lr`, `lambda_data`, `lambda_bc`, `lambda_pde`).
+        epochs: Number of training epochs.
+        save_path: Destination path for the best model checkpoint.
+        base_weights_path: Optional pre-trained checkpoint path for warm-starting.
+        data_dir: Directory containing `.npz` simulation bundles.
+        batch_size: DataLoader batch size.
+        split_sizes: Number of samples for `(train, validation, test)`.
+        seed: Random seed for dataset splitting.
+
+    Returns:
+        Best validation MAE achieved during the run.
+    """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     train_loader, val_loader, _, target_mean, target_std = prepare_dataloaders(
         data_dir=data_dir, split_sizes=split_sizes, batch_size=batch_size, seed=seed
@@ -202,22 +245,36 @@ def run_manual_training(
 
 
 def run_optuna_sweep(
-    n_trials=30,
-    epochs=500,
-    save_dir='./saved_models/optuna_trials',
-    base_weights_path=None,
-    data_dir='./velocity_fields',
-    batch_size=4,
-    split_sizes=(80, 10, 10),
-    seed=123
-):
-    """Run an Optuna hyperparameter sweep over lambda_pde and lr."""
+    n_trials: int = 30,
+    epochs: int = 500,
+    save_dir: str = './saved_models/optuna_trials',
+    base_weights_path: str | None = None,
+    data_dir: str = './velocity_fields',
+    batch_size: int = 4,
+    split_sizes: tuple[int, int, int] = (80, 10, 10),
+    seed: int = 123
+) -> optuna.Study:
+    """Run an Optuna Hyperband hyperparameter sweep over `lambda_pde` and `lr`.
+
+    Args:
+        n_trials: Number of Optuna trials to execute.
+        epochs: Maximum epochs per trial.
+        save_dir: Directory where per-trial best checkpoints are saved.
+        base_weights_path: Optional pre-trained checkpoint path for warm-starting.
+        data_dir: Directory containing `.npz` simulation bundles.
+        batch_size: DataLoader batch size.
+        split_sizes: Number of samples for `(train, validation, test)`.
+        seed: Random seed for dataset splitting.
+
+    Returns:
+        Completed `optuna.Study` object containing all trials and best parameters.
+    """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     train_loader, val_loader, _, target_mean, target_std = prepare_dataloaders(
         data_dir=data_dir, split_sizes=split_sizes, batch_size=batch_size, seed=seed
     )
 
-    def objective(trial):
+    def objective(trial:optuna.Trial) -> float:
         params = {
             'lambda_data': 1.0,
             'lambda_bc': 2.2168238847779143,
@@ -267,11 +324,3 @@ if __name__ == "__main__":
         save_path='drive/MyDrive/PINN_Project/final_model_4ch_extra.pth',
         base_weights_path='drive/MyDrive/PINN_Project/base_model_4ch_extra.pth'
     )
-
-    # Example: Optuna sweep
-    # run_optuna_sweep(
-    #     n_trials=30,
-    #     epochs=500,
-    #     save_dir='drive/MyDrive/PINN_Project',
-    #     base_weights_path='drive/MyDrive/PINN_Project/base_model_4ch.pth'
-    # )

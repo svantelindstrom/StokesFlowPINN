@@ -3,6 +3,25 @@ import numpy as np
 from tqdm import tqdm
 
 def LBM_stokes_solver(mask_filepath: str,max_iters: int = 4000,output_dir: str = "./velocity_fields", save: bool = False) -> tuple[np.ndarray,np.ndarray,np.ndarray]:
+    """Solve 2D steady-state Stokes flow using a D2Q9 Lattice Boltzmann Method (LBM).
+
+    Applies a parabolic Poiseuille velocity profile at the left inlet, zero-gradient
+    outflow at the right outlet, and bounce-back no-slip conditions on top/bottom
+    channel walls and solid obstacles.
+
+    Args:
+        mask_filepath: Path to a `.npy` binary mask of shape `(nx, ny)`,
+            where 1 = fluid and 0 = solid.
+        max_iters: Number of LBM collision-streaming iterations.
+        output_dir: Directory where the `.npz` output bundle is saved when `save=True`.
+        save: If True, saves `mask`, `velocity`, and `pressure` as a compressed `.npz` file.
+
+    Returns:
+        A 3-tuple `(mask_tensor, velocity_tensor, pressure_tensor)`:
+            - mask_tensor: Boolean array of shape `(nx, ny)`.
+            - velocity_tensor: Float32 array of shape `(2, nx, ny)` for `(ux, uy)`.
+            - pressure_tensor: Float32 array of shape `(nx, ny)`.
+    """
     #Loading mask
     mask = np.load(mask_filepath)
     nx, ny = mask.shape
@@ -12,7 +31,7 @@ def LBM_stokes_solver(mask_filepath: str,max_iters: int = 4000,output_dir: str =
     mask[:,-1] = 0
     obstacle = (mask == 0)
 
-    #Relaxation time (kinematic velocity):
+    #Relaxation time (kinematic viscosity):
     tau = 1.0
     omega = 1.0 / tau
 
@@ -48,7 +67,7 @@ def LBM_stokes_solver(mask_filepath: str,max_iters: int = 4000,output_dir: str =
         u[0] = np.sum(f*e[:,0,np.newaxis,np.newaxis],axis = 0) / rho 
         u[1] = np.sum(f*e[:,1,np.newaxis,np.newaxis],axis = 0) / rho
 
-        #Set velocities inside obtacles to 0 
+        #Set velocities inside obstacles to 0 
         u[0,obstacle] = 0
         u[1,obstacle] = 0
 
@@ -93,7 +112,12 @@ def LBM_stokes_solver(mask_filepath: str,max_iters: int = 4000,output_dir: str =
     return mask_tensor, velocity_tensor,pressure_tensor
 
 
-def generate_velocity_profiles(directory = "./masks"):
+def generate_velocity_profiles(directory: str = "./masks") -> None:
+    """Run `LBM_stokes_solver` on all `.npy` masks in a directory and save the results.
+
+    Args:
+        directory: Path to the folder containing `.npy` obstacle mask files.
+    """
     mask_files = [f for f in os.listdir(directory) if f.endswith(".npy")]
     
     for filename in tqdm(mask_files, desc="Generating Velocity Fields"):

@@ -3,10 +3,12 @@ import glob
 import time
 import random
 import torch
-from torch.utils.data import random_split
+from torch.utils.data import random_split, DataLoader
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.ndimage import distance_transform_edt
+from typing import Any
+from matplotlib.figure import Figure
 
 from PINN import Net
 from LBM_solver import LBM_stokes_solver
@@ -16,8 +18,15 @@ from LBM_solver import LBM_stokes_solver
 # Data & Preprocessing
 # =====================================================================
 
-def get_dataset_stats(train_loader):
-    """Compute global channel-wise mean and std for (ux, uy, p) over a DataLoader."""
+def get_dataset_stats(train_loader:DataLoader) -> tuple[list[float],list[float]]:
+    """Compute global channel-wise mean and std for `(ux, uy, p)` over a DataLoader.    
+
+    Args:
+        train_loader: DataLoader yielding `(inputs, ux, uy, p)` batches.
+
+    Returns:
+        A 2-tuple `(mean, std)`, each a 3-element list of floats for `(ux, uy, p)`.
+    """
     total_sum = torch.zeros(3)
     total_sum_sq = torch.zeros(3)
     total_pixels = 0
@@ -36,8 +45,15 @@ def get_dataset_stats(train_loader):
     return mean.tolist(), std.tolist()
 
 
-def build_4ch_input(mask_np):
-    """Construct the 4-channel model input tensor [1, 4, H, W]: (mask, SDF, x, y)."""
+def build_4ch_input(mask_np:np.ndarray) -> torch.Tensor:
+    """Construct the 4-channel model input tensor `(mask, SDF, x_grid, y_grid)`.
+
+    Args:
+        mask_np: 2D binary float array of shape `(H, W)`, where 1 = fluid and 0 = solid.
+
+    Returns:
+        Float32 tensor of shape `(1, 4, H, W)`.
+    """
     H, W = mask_np.shape
     dist_fluid = distance_transform_edt(mask_np)
     dist_solid = distance_transform_edt(1.0 - mask_np)
@@ -57,8 +73,16 @@ def build_4ch_input(mask_np):
 # Model Loading & Benchmarking
 # =====================================================================
 
-def load_pinn_model(model_path, device):
-    """Load a trained PINN checkpoint onto the target device in eval mode."""
+def load_pinn_model(model_path: str, device: torch.device) -> Net:
+    """Load a trained PINN checkpoint onto the target device in evaluation mode.
+
+    Args:
+        model_path: Path to the `.pth` checkpoint file containing `'model_state'`.
+        device: Target compute device (`cpu` or `cuda`).
+
+    Returns:
+        Loaded `Net` instance in `eval()` mode.
+    """
     model = Net(target_mean=[0, 0, 0], target_std=[1, 1, 1]).to(device)
     checkpoint = torch.load(model_path, map_location=device)
     model.load_state_dict(checkpoint['model_state'])
@@ -66,7 +90,7 @@ def load_pinn_model(model_path, device):
     return model
 
 
-def _warmup_model(model, sample_mask, device, steps=5):
+def _warmup_model(model: Net, sample_mask: np.ndarray, device: torch.device, steps: int = 5) -> None:
     """Run dummy forward passes so CUDA/CPU timing is accurate."""
     dummy_input = build_4ch_input(sample_mask).to(device)
     with torch.no_grad():
@@ -76,8 +100,21 @@ def _warmup_model(model, sample_mask, device, steps=5):
         torch.cuda.synchronize()
 
 
-def evaluate_single_geometry(model, npz_filepath, mask_dir, device, lbm_iters=4000):
-    """Benchmark PINN vs LBM on a single geometry and compute error metrics."""
+def evaluate_single_geometry(model: Net, npz_filepath: str, mask_dir: str, device: torch.device, lbm_iters:int = 4000) -> dict[str, Any]:
+    """Benchmark PINN vs LBM on a single geometry and compute error metrics.
+
+    Args:
+        model: Trained `Net` instance in eval mode.
+        npz_filepath: Path to the ground-truth `.npz` simulation bundle.
+        mask_dir: Directory containing the corresponding `.npy` mask file.
+        device: Compute device used for PINN inference.
+        lbm_iters: Number of iterations for the timed LBM reference solve.
+
+    Returns:
+        Dictionary containing geometry name, scalar metrics (`mae`, `mdape`,
+        `pinn_ms`, `lbm_s`, `speedup`), and 2D arrays (`pred_mag`, `true_mag`,
+        `abs_error`, `pct_error`).
+    """
     name = os.path.splitext(os.path.basename(npz_filepath))[0]
     data = np.load(npz_filepath)
     mask_np = data['mask'].astype(np.float32)
@@ -86,10 +123,10 @@ def evaluate_single_geometry(model, npz_filepath, mask_dir, device, lbm_iters=40
     if device.type == 'cuda':
         torch.cuda.synchronize()
     t0 = time.perf_counter()
-
-    input_tensor = build_4ch_input(mask_np).to(device)
-    mask_tensor = input_tensor[:, 0:1, :, :]
-    pred = model.unnormalised_prediction(input_tensor) * mask_tensor
+    with torch.no_grad():
+        input_tensor = build_4ch_input(mask_np).to(device)
+        mask_tensor = input_tensor[:, 0:1, :, :]
+        pred = model.unnormalised_prediction(input_tensor) * mask_tensor
 
     if device.type == 'cuda':
         torch.cuda.synchronize()
@@ -133,17 +170,33 @@ def evaluate_single_geometry(model, npz_filepath, mask_dir, device, lbm_iters=40
 
 
 def evaluate_model(
-    model_path='./saved_models/final_model.pth',
-    data_dir='./velocity_fields',
-    mask_dir='./masks',
-    output_dir='./eval_plots',
-    num_plots=3,
-    lbm_iters=4000,
-    split_sizes=(80, 10, 10),
-    seed=123,
-    verbose=True
-):
-    """Run the full test-set benchmark, print a summary, save top plots, and return metrics."""
+    model_path: str ='./saved_models/final_model.pth',
+    data_dir: str ='./velocity_fields',
+    mask_dir: str ='./masks',
+    output_dir: str ='./eval_plots',
+    num_plots: int =3,
+    lbm_iters: int =4000,
+    split_sizes: tuple[int,int,int] = (80, 10, 10),
+    seed: int =123,
+    verbose: bool =True
+) -> tuple[list[dict[str, Any]], dict[str, float]]:
+    """Run the full test-set benchmark, print a summary, save top plots, and return metrics.
+
+    Args:
+        model_path: Path to the trained `.pth` model checkpoint.
+        data_dir: Directory containing `.npz` simulation bundles.
+        mask_dir: Directory containing `.npy` obstacle masks for LBM timing.
+        output_dir: Directory where comparison plots are saved.
+        num_plots: Number of lowest-MdAPE test geometries to plot (0 to skip).
+        lbm_iters: Number of LBM iterations per timed reference solve.
+        split_sizes: Number of samples for `(train, validation, test)`.
+        seed: Random seed matching the training split to isolate unseen test files.
+        verbose: If True, prints per-geometry progress and the summary table.
+
+    Returns:
+        A 2-tuple `(results, summary)` where `results` is a list of per-geometry
+        result dicts sorted by MdAPE and `summary` holds aggregate metrics.
+    """
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     os.makedirs(output_dir, exist_ok=True)
 
@@ -204,8 +257,14 @@ def evaluate_model(
 # Reporting & Visualization
 # =====================================================================
 
-def print_benchmark_summary(results, summary, device):
-    """Print a formatted table of per-geometry and aggregate benchmark metrics."""
+def print_benchmark_summary(results: list[dict[str, Any]], summary: dict[str, float], device: torch.device) -> None:
+    """Print a formatted table of per-geometry and aggregate benchmark metrics.
+
+    Args:
+        results: List of per-geometry result dicts from `evaluate_single_geometry`.
+        summary: Aggregate metrics dict (`overall_mae`, `overall_mdape`, etc.).
+        device: Compute device used during benchmarking.
+    """
     print("\n" + "=" * 82)
     print(f"TEST SET BENCHMARK ({len(results)} unseen geometries | Device: {device})")
     print("=" * 82)
@@ -225,8 +284,16 @@ def print_benchmark_summary(results, summary, device):
     print("=" * 82)
 
 
-def save_comparison_plot(result, output_dir):
-    """Save a 3-panel comparison plot (Prediction, Ground Truth, Absolute Error)."""
+def save_comparison_plot(result: dict[str,Any], output_dir: str) -> str:
+    """Save a 3-panel velocity comparison plot (Prediction, Ground Truth, Absolute Error).
+
+    Args:
+        result: Single-geometry result dict from `evaluate_single_geometry`.
+        output_dir: Directory where the PNG figure will be saved.
+
+    Returns:
+        File path of the saved PNG image.
+    """
     fig, axes = plt.subplots(1, 3, figsize=(22, 5))
     name = result['name']
 
@@ -256,15 +323,28 @@ def save_comparison_plot(result, output_dir):
 
 
 def plot_flow_and_pressure(
-    model_path='./saved_models/final_model.pth',
-    mask_no=None,
-    data_dir='./velocity_fields',
-    save_path=None,
-    split_sizes=(80, 10, 10),
-    seed=123,
-    show=True
-):
-    """Plot a 2x3 comparison of ground truth, PINN prediction, and error for velocity & pressure."""
+    model_path: str = './saved_models/final_model.pth',
+    mask_no: int | None = None,
+    data_dir: str = './velocity_fields',
+    save_path: str | None = None,
+    split_sizes: tuple[int, int, int] = (80, 10, 10),
+    seed: int = 123,
+    show: bool = True
+) -> Figure:
+    """Plot a 2x3 comparison of ground truth, PINN prediction, and error for velocity & pressure.
+
+    Args:
+        model_path: Path to the trained `.pth` model checkpoint.
+        mask_no: Specific mask index to plot; if None, picks a random unseen test mask.
+        data_dir: Directory containing `.npz` simulation bundles.
+        save_path: Optional file path to save the figure as an image.
+        split_sizes: Number of samples for `(train, validation, test)`.
+        seed: Random seed matching the training split when sampling an unseen test mask.
+        show: If True, displays the figure interactively; otherwise closes it after creation.
+
+    Returns:
+        The generated Matplotlib `Figure` object.
+    """
     device = torch.device('cpu')
     model = load_pinn_model(model_path, device)
     print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")

@@ -1,10 +1,21 @@
-import numpy as np 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 class Net(nn.Module):
-    def __init__(self, target_mean, target_std):
+    """4-level 2D U-Net surrogate for steady-state Stokes flow prediction.
+
+    Maps a 4-channel geometric input `(mask, normalized SDF, x_grid, y_grid)`
+    to 3 normalized flow fields `(ux, uy, p)` using SiLU activations, replicate
+    padding, and bilinear upsampling.
+    """
+    def __init__(self, target_mean: list[float], target_std: list[float]) -> None:
+        """Initialize the U-Net architecture and register target normalization stats.
+
+        Args:
+            target_mean: Per-channel means `[ux, uy, p]` from the training set.
+            target_std: Per-channel standard deviations `[ux, uy, p]` from the training set.
+        """
         super().__init__()
 
         mean_tensor = torch.tensor(target_mean, dtype=torch.float32).view(1, 3, 1, 1)
@@ -65,7 +76,15 @@ class Net(nn.Module):
         self.out_conv = nn.Conv2d(16, 3, kernel_size=1) # Output: 256x128x3
         # 3 Output channels are u_x, u_y and pressure
 
-    def forward(self, input):
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        """Run a forward pass to predict normalized flow fields.
+
+        Args:
+            input: Input tensor of shape `(B, 4, H, W)` where `H` and `W` are divisible by 8.
+
+        Returns:
+            Normalized prediction tensor of shape `(B, 3, H, W)` for `(ux, uy, p)`.
+        """
         encoder11 = F.silu(self.e11(input))
         encoder12 = F.silu(self.e12(encoder11))
         downsample1 = self.pool1(encoder12)
@@ -106,6 +125,14 @@ class Net(nn.Module):
         output = self.out_conv(decoder32)
         return output
     
-    def unnormalised_prediction(self, input):
+    def unnormalised_prediction(self, input:torch.Tensor) -> torch.Tensor:
+        """Predict flow fields rescaled back to physical units.
+
+        Args:
+            input: Input tensor of shape `(B, 4, H, W)`.
+
+        Returns:
+            Unnormalized prediction tensor of shape `(B, 3, H, W)` for `(ux, uy, p)`.
+        """
         normalised_prediction = self.forward(input)
         return normalised_prediction * self.target_std + self.target_mean

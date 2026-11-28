@@ -1,7 +1,23 @@
 import torch
 import torch.nn.functional as F
 
-def stokes_loss(prediction, mask, dx, dy, mu=1/6, epsilon=1e-8):
+def stokes_loss(prediction: torch.Tensor, mask: torch.Tensor, dx: float, dy: float, mu: float =1/6, epsilon: float =1e-8) -> torch.Tensor:
+    """Compute the 2D steady-state Stokes PDE residual loss (L1) over fluid cells.
+
+    Evaluates mass conservation (div u = 0) and momentum conservation
+    (mu * laplace(u) - grad(p) = 0) using second-order central finite differences.
+
+    Args:
+        prediction: Predicted fields of shape `(B, 3, H, W)` for `(ux, uy, p)`.
+        mask: Binary fluid mask of shape `(B, 1, H, W)`, where 1 = fluid and 0 = solid.
+        dx: Grid spacing along the x-axis.
+        dy: Grid spacing along the y-axis.
+        mu: Dynamic/kinematic viscosity (default `1/6` matches LBM `tau = 1.0`).
+        epsilon: Small constant for numerical stability in division.
+
+    Returns:
+        Scalar tensor containing the summed mass and x/y momentum L1 residuals.
+    """
     ux = prediction[:, 0:1, :, :]
     uy = prediction[:, 1:2, :, :]
     p = prediction[:, 2:3, :, :]
@@ -13,7 +29,6 @@ def stokes_loss(prediction, mask, dx, dy, mu=1/6, epsilon=1e-8):
     diff_y_kernel = (torch.tensor([[0.0, -0.5, 0.0], [0.0, 0.0, 0.0], [0.0, 0.5, 0.0]], device=device) / dy).view(1, 1, 3, 3)
 
     # Scale second derivatives (Laplacian) by grid spacing squared (dx^2, dy^2)
-    # This matrix mathematically resolves to your original [1, -4, 1] if dx == dy
     laplacian_kernel = torch.tensor([
         [0.0, 1.0 / (dy**2), 0.0], 
         [1.0 / (dx**2), -2.0 / (dx**2) - 2.0 / (dy**2), 1.0 / (dx**2)], 
@@ -53,7 +68,18 @@ def stokes_loss(prediction, mask, dx, dy, mu=1/6, epsilon=1e-8):
     
     return stokes_loss
 
-def boundary_loss(prediction, true_ux, true_uy, true_p):
+def boundary_loss(prediction: torch.Tensor, true_ux: torch.Tensor, true_uy: torch.Tensor, true_p: torch.Tensor) -> torch.Tensor:
+    """Compute the L1 boundary condition loss at the inlet (velocity) and outlet (pressure).
+
+    Args:
+        prediction: Predicted fields of shape `(B, 3, H, W)` for `(ux, uy, p)`.
+        true_ux: Ground-truth horizontal velocity of shape `(B, 1, H, W)`.
+        true_uy: Ground-truth vertical velocity of shape `(B, 1, H, W)`.
+        true_p: Ground-truth pressure of shape `(B, 1, H, W)`.
+
+    Returns:
+        Scalar tensor containing the summed inlet velocity and outlet pressure MAE.
+    """
     # Extract the first column (X=0) for the Inlet
     pred_inlet_ux = prediction[:, 0:1, :, 0]
     pred_inlet_uy = prediction[:, 1:2, :, 0]
@@ -71,7 +97,18 @@ def boundary_loss(prediction, true_ux, true_uy, true_p):
     
     return inlet_loss + outlet_loss
 
-def mae_loss(prediction, true_ux, true_uy, true_p):
+def mae_loss(prediction: torch.Tensor,true_ux: torch.Tensor,true_uy: torch.Tensor,true_p: torch.Tensor) -> torch.Tensor:
+    """Compute the summed channel-wise Mean Absolute Error (MAE) across all fields.
+
+    Args:
+        prediction: Predicted fields of shape `(B, 3, H, W)` for `(ux, uy, p)`.
+        true_ux: Ground-truth horizontal velocity of shape `(B, 1, H, W)`.
+        true_uy: Ground-truth vertical velocity of shape `(B, 1, H, W)`.
+        true_p: Ground-truth pressure of shape `(B, 1, H, W)`.
+
+    Returns:
+        Scalar tensor containing `MAE(ux) + MAE(uy) + MAE(p)`.
+    """
     ux = prediction[:, 0:1, :, :]
     uy = prediction[:, 1:2, :, :]
     p = prediction[:, 2:3, :, :]
