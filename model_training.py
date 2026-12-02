@@ -1,5 +1,6 @@
 import os
 import glob
+import json
 import torch
 from torch.utils.data import random_split, DataLoader
 import torch.optim as optim
@@ -16,24 +17,13 @@ from utils import get_dataset_stats
 # =====================================================================
 
 def prepare_dataloaders(
-    data_dir: str='./velocity_fields',
-    split_sizes: tuple[int,int,int ]=(80, 10, 10),
-    batch_size:int =4,
-    seed:int =123
-)-> tuple[DataLoader, DataLoader, DataLoader, list[float], list[float]]:
-    """Load the dataset, perform a deterministic split, and compute training stats.
-
-    Args:
-        data_dir: Directory containing `.npz` simulation bundles.
-        split_sizes: Number of samples for `(train, validation, test)`.
-        batch_size: Batch size for all DataLoaders.
-        seed: Random seed for reproducible dataset splitting.
-
-    Returns:
-        A 5-tuple `(train_loader, val_loader, test_loader, target_mean, target_std)`
-        where `target_mean` and `target_std` are 3-element lists for `(ux, uy, p)`.
-    """
-    all_files = glob.glob(os.path.join(data_dir, '*.npz'))
+    data_dir: str = './velocity_fields',
+    split_sizes: tuple[int, int, int] = (80, 10, 10),
+    batch_size: int = 4,
+    seed: int = 123
+) -> tuple[DataLoader, DataLoader, DataLoader, list[float], list[float]]:
+    """Load the dataset, perform a deterministic split, and compute training stats."""
+    all_files = sorted(glob.glob(os.path.join(data_dir, '*.npz')))
     main_dataset = FluidDataset(all_files)
 
     seed_generator = torch.Generator().manual_seed(seed)
@@ -54,7 +44,7 @@ def prepare_dataloaders(
 # =====================================================================
 
 def train_model(
-    params: dict[str,float],
+    params: dict[str, float],
     epochs: int,
     save_path: str,
     train_loader: DataLoader,
@@ -64,27 +54,11 @@ def train_model(
     device: torch.device,
     trial: optuna.Trial | None = None,
     base_weights_path: str | None = None,
-    warmup_epochs: int = 400
+    warmup_epochs: int = 400,
+    history_path: str | None = None,
+    use_scheduler: bool = True
 ) -> float:
-    """Train the PINN U-Net and save the best checkpoint by validation MAE.
-
-    Args:
-        params: Hyperparameter dictionary containing `'lr'`, `'lambda_data'`,
-            `'lambda_bc'`, and `'lambda_pde'`.
-        epochs: Total number of training epochs.
-        save_path: File path where the best model checkpoint (`.pth`) is saved.
-        train_loader: DataLoader for training batches.
-        val_loader: DataLoader for validation batches.
-        target_mean: Training-set channel means `[ux, uy, p]` for unnormalization.
-        target_std: Training-set channel stds `[ux, uy, p]` for unnormalization.
-        device: Target compute device (`cpu` or `cuda`).
-        trial: Optional Optuna trial for reporting intermediate validation MAE and pruning.
-        base_weights_path: Optional path to a pre-trained `.pth` checkpoint for warm-starting.
-        warmup_epochs: Number of initial epochs without PDE loss when training from scratch.
-
-    Returns:
-        Best validation MAE achieved across all epochs.
-    """
+    """Train the PINN U-Net, save the best checkpoint by validation MAE, and log losses to JSON."""
     model = Net(target_mean=target_mean, target_std=target_std).to(device)
 
     if base_weights_path is not None:
@@ -92,16 +66,41 @@ def train_model(
         model.load_state_dict(checkpoint['model_state'])
 
     optimizer = optim.AdamW(model.parameters(), lr=params['lr'], weight_decay=1e-4)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+    scheduler = (
+        optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+        if use_scheduler
+        else None
+    )
 
     save_dir = os.path.dirname(save_path)
     if save_dir:
         os.makedirs(save_dir, exist_ok=True)
 
+    # Default JSON path next to the saved model checkpoint
+    if history_path is None:
+        history_path = os.path.splitext(save_path)[0] + '_loss_history.json'
+    history_dir = os.path.dirname(history_path)
+    if history_dir:
+        os.makedirs(history_dir, exist_ok=True)
+
+    loss_history = {
+        'val_mae': [],
+        'train_total': [],
+        'train_mae': [],
+        'train_pde': [],
+        'train_bc': []
+    }
+
     best_val_loss = float('inf')
+    num_train_batches = len(train_loader)
 
     for epoch in range(epochs):
         model.train()
+        epoch_total_loss = 0.0
+        epoch_mae_loss = 0.0
+        epoch_pde_loss = 0.0
+        epoch_bc_loss = 0.0
+
         for mask, true_ux, true_uy, true_p in train_loader:
             mask = mask.to(device, non_blocking=True)
             true_ux = true_ux.to(device, non_blocking=True)
@@ -145,7 +144,18 @@ def train_model(
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=0.5)
             optimizer.step()
 
-        scheduler.step()
+            epoch_total_loss += loss.item()
+            epoch_mae_loss += data_loss.item()
+            epoch_pde_loss += pde_loss.item()
+            epoch_bc_loss += bc_loss.item()
+
+        if scheduler is not None:
+            scheduler.step()
+
+        avg_train_total = epoch_total_loss / num_train_batches
+        avg_train_mae = epoch_mae_loss / num_train_batches
+        avg_train_pde = epoch_pde_loss / num_train_batches
+        avg_train_bc = epoch_bc_loss / num_train_batches
 
         # Validation (pure unweighted MAE)
         model.eval()
@@ -169,10 +179,24 @@ def train_model(
 
         avg_val_loss = val_epoch_loss / len(val_loader)
 
+        # Record and save epoch losses
+        loss_history['val_mae'].append(avg_val_loss)
+        loss_history['train_total'].append(avg_train_total)
+        loss_history['train_mae'].append(avg_train_mae)
+        loss_history['train_pde'].append(avg_train_pde)
+        loss_history['train_bc'].append(avg_train_bc)
+
+        with open(history_path, 'w') as f:
+            json.dump(loss_history, f, indent=2)
+
         if trial is None and (epoch + 1) % 10 == 0:
             print(
-                f"Epoch {epoch+1}/{epochs} | Val MAE: {avg_val_loss:.5f} | "
-                f"PDE: {pde_loss.item():.5f} | Data: {data_loss.item():.5f}"
+                f"Epoch {epoch+1}/{epochs} | "
+                f"Val MAE: {avg_val_loss:.5f} | "
+                f"Train Total: {avg_train_total:.5f} | "
+                f"Train MAE: {avg_train_mae:.5f} | "
+                f"PDE: {avg_train_pde:.5f} | "
+                f"BC: {avg_train_bc:.5f}"
             )
 
         if trial is not None:
@@ -205,29 +229,17 @@ def run_manual_training(
     data_dir: str = './velocity_fields',
     batch_size: int = 4,
     split_sizes: tuple[int, int, int] = (80, 10, 10),
-    seed: int = 123
+    seed: int = 123,
+    history_path: str | None = None,
+    use_scheduler: bool = True
 ) -> float:
-    """Run a single manual training session with fixed hyperparameters.
-
-    Args:
-        params: Hyperparameter dictionary (`lr`, `lambda_data`, `lambda_bc`, `lambda_pde`).
-        epochs: Number of training epochs.
-        save_path: Destination path for the best model checkpoint.
-        base_weights_path: Optional pre-trained checkpoint path for warm-starting.
-        data_dir: Directory containing `.npz` simulation bundles.
-        batch_size: DataLoader batch size.
-        split_sizes: Number of samples for `(train, validation, test)`.
-        seed: Random seed for dataset splitting.
-
-    Returns:
-        Best validation MAE achieved during the run.
-    """
+    """Run a single manual training session with fixed hyperparameters."""
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     train_loader, val_loader, _, target_mean, target_std = prepare_dataloaders(
         data_dir=data_dir, split_sizes=split_sizes, batch_size=batch_size, seed=seed
     )
 
-    print(f"Starting manual training on {device} (base weights: {base_weights_path})...")
+    print(f"Starting manual training on {device} (base weights: {base_weights_path}, scheduler: {use_scheduler})...")
     best_val_loss = train_model(
         params=params,
         epochs=epochs,
@@ -238,7 +250,9 @@ def run_manual_training(
         target_std=target_std,
         device=device,
         trial=None,
-        base_weights_path=base_weights_path
+        base_weights_path=base_weights_path,
+        history_path=history_path,
+        use_scheduler=use_scheduler
     )
     print(f"Manual run complete. Best Validation Loss: {best_val_loss:.5f}")
     return best_val_loss
@@ -252,29 +266,16 @@ def run_optuna_sweep(
     data_dir: str = './velocity_fields',
     batch_size: int = 4,
     split_sizes: tuple[int, int, int] = (80, 10, 10),
-    seed: int = 123
+    seed: int = 123,
+    use_scheduler: bool = True
 ) -> optuna.Study:
-    """Run an Optuna Hyperband hyperparameter sweep over `lambda_pde` and `lr`.
-
-    Args:
-        n_trials: Number of Optuna trials to execute.
-        epochs: Maximum epochs per trial.
-        save_dir: Directory where per-trial best checkpoints are saved.
-        base_weights_path: Optional pre-trained checkpoint path for warm-starting.
-        data_dir: Directory containing `.npz` simulation bundles.
-        batch_size: DataLoader batch size.
-        split_sizes: Number of samples for `(train, validation, test)`.
-        seed: Random seed for dataset splitting.
-
-    Returns:
-        Completed `optuna.Study` object containing all trials and best parameters.
-    """
+    """Run an Optuna Hyperband hyperparameter sweep over `lambda_pde` and `lr`."""
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     train_loader, val_loader, _, target_mean, target_std = prepare_dataloaders(
         data_dir=data_dir, split_sizes=split_sizes, batch_size=batch_size, seed=seed
     )
 
-    def objective(trial:optuna.Trial) -> float:
+    def objective(trial: optuna.Trial) -> float:
         params = {
             'lambda_data': 1.0,
             'lambda_bc': 2.2168238847779143,
@@ -293,7 +294,8 @@ def run_optuna_sweep(
             target_std=target_std,
             device=device,
             trial=trial,
-            base_weights_path=base_weights_path
+            base_weights_path=base_weights_path,
+            use_scheduler=use_scheduler
         )
 
     print(f"Starting Optuna sweep ({n_trials} trials) on {device}...")
@@ -311,7 +313,6 @@ def run_optuna_sweep(
 
 
 if __name__ == "__main__":
-    # Example: Manual run
     best_params = {
         'lambda_pde': 2.0,
         'lambda_bc': 2.2168238847779143,
@@ -322,5 +323,6 @@ if __name__ == "__main__":
         params=best_params,
         epochs=600,
         save_path='drive/MyDrive/PINN_Project/final_model_4ch_extra.pth',
-        base_weights_path='drive/MyDrive/PINN_Project/base_model_4ch_extra.pth'
+        base_weights_path='drive/MyDrive/PINN_Project/base_model_4ch_extra.pth',
+        use_scheduler=True
     )

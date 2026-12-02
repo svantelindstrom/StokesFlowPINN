@@ -2,6 +2,7 @@
 *
 
 !README.md
+!eval_plots
 !requirements.txt
 !tests/
 !*.gitignore
