@@ -2,7 +2,8 @@
 *
 
 !README.md
-!eval_plots
+!eval_plots/
+!eval_plots/*.png
 !requirements.txt
 !tests/
 !*.gitignore
